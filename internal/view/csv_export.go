@@ -1,10 +1,14 @@
 package view
 
 import (
+	"bufio"
 	"encoding/csv"
 	"fmt"
 	"io"
 	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"gohdfview/internal/hdf5"
 )
@@ -19,9 +23,31 @@ const (
 	CSVScopeAll
 )
 
+// CSVProgressStage 标识导出当前所处的阶段。
+type CSVProgressStage int
+
+const (
+	// CSVStageRead 正在从 HDF5 读取数据块。
+	CSVStageRead CSVProgressStage = iota
+	// CSVStageWrite 正在把数据写出为 CSV 单元格。
+	CSVStageWrite
+)
+
+// CSVProgress 是一次导出进度回报。Done/Total 按行计。
+type CSVProgress struct {
+	Done  int
+	Total int
+	Stage CSVProgressStage
+}
+
 // CSVWriteFunc 把一个快照的 CSV 内容写到 w。
-// 由 view 提供、由注入的导出处理器调用，便于 view 与窗口/对话框解耦。
-type CSVWriteFunc func(w io.Writer) error
+// report 按块回报进度（可为 nil）；由 view 提供、由注入的导出处理器调用。
+type CSVWriteFunc func(w io.Writer, report func(CSVProgress)) error
+
+// WriteCSVTo 用无进度的方式执行 write，供测试及无 UI 环境使用。
+func WriteCSVTo(w io.Writer, write CSVWriteFunc) error {
+	return write(w, nil)
+}
 
 // sliceRequest 按 requestFor 的规则构造任意行/列块的读取请求。
 func sliceRequest(l TableLayout, rs, cs, rc, cc int) (start, count []uint64) {
@@ -39,6 +65,43 @@ func sliceRequest(l TableLayout, rs, cs, rc, cc int) (start, count []uint64) {
 	start = append(start, uint64(rs), uint64(cs))
 	count = append(count, uint64(rc), uint64(cc))
 	return
+}
+
+// csvFieldNeedsQuotes 复制 encoding/csv 的字段转义判定，保证与当前页导出一致。
+func csvFieldNeedsQuotes(s string) bool {
+	if s == "" {
+		return false
+	}
+	if strings.ContainsAny(s, ",\"\r\n") {
+		return true
+	}
+	if !utf8.ValidString(s) {
+		return true
+	}
+	r, _ := utf8.DecodeRuneInString(s)
+	return unicode.IsSpace(r)
+}
+
+// writeCSVField 流式写一个字段（不构造整行切片）。
+func writeCSVField(w *bufio.Writer, s string) error {
+	if !csvFieldNeedsQuotes(s) {
+		_, err := w.WriteString(s)
+		return err
+	}
+	if err := w.WriteByte('"'); err != nil {
+		return err
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] == '"' {
+			if err := w.WriteByte('"'); err != nil {
+				return err
+			}
+		}
+		if err := w.WriteByte(s[i]); err != nil {
+			return err
+		}
+	}
+	return w.WriteByte('"')
 }
 
 // writeCSVRegion 写一个矩形区域的 CSV：可选列号表头，随后每行以行号开头。
@@ -82,25 +145,74 @@ func writeCSVRegion(cw *csv.Writer, l TableLayout, node *hdf5.Node, rd Reader, d
 	return nil
 }
 
-// writeCSVAll 分块读取整个数据集并逐行写出，内存仅与一个行块成正比。
-func writeCSVAll(cw *csv.Writer, l TableLayout, node *hdf5.Node, rd Reader, dt hdf5.DatatypeInfo) error {
-	h := make([]string, 0, l.Cols+1)
-	h = append(h, "#")
-	for j := 0; j < l.Cols; j++ {
-		h = append(h, strconv.Itoa(j))
+// allColumnBlock 根据 HDF5 存储块形状决定整集导出的列块宽度。
+// 连续存储（无 chunk 信息）时退化为一次读完整行；同时受单次读取元素上限约束。
+func allColumnBlock(l TableLayout) int {
+	block := l.Cols
+	if len(l.Chunk) > 0 {
+		last := l.Chunk[len(l.Chunk)-1]
+		if last > 0 {
+			block = int(last)
+		}
 	}
-	if err := cw.Write(h); err != nil {
+	if block < 1 {
+		block = l.Cols
+	}
+	if block > l.Cols {
+		block = l.Cols
+	}
+	// Document.ReadSlice 的上限按元素数计，块不能大到触发 ErrTooLarge。
+	maxElems := int(hdf5.DefaultReadLimit / 8)
+	if block > maxElems {
+		block = maxElems
+	}
+	if block < 1 {
+		block = 1
+	}
+	return block
+}
+
+// writeCSVAll 按存储块边界对齐读取，逐行流式写出整个数据集。
+//
+// 逐行推进、列方向按 chunk 列宽（或其整数倍）跳转：每行每块恰好覆盖若干
+// 完整存储块，读取次数与存储块数量同量级，而不是与「列数/页宽」同量级。
+// 单行输出直接写进缓冲 writer，内存占用与列数、行数均无关。
+func writeCSVAll(w *bufio.Writer, l TableLayout, node *hdf5.Node, rd Reader, dt hdf5.DatatypeInfo, report func(CSVProgress)) error {
+	block := allColumnBlock(l)
+	total := l.Rows
+
+	// 表头流式写出，不构造 Cols+1 长度的字符串切片。
+	if err := writeCSVField(w, "#"); err != nil {
 		return err
 	}
-	for rs := 0; rs < l.Rows; rs += defaultPageRows {
-		rc := min(defaultPageRows, l.Rows-rs)
-		rows := make([][]string, rc)
-		for i := range rows {
-			rows[i] = []string{strconv.Itoa(rs + i)}
+	for cs := 0; cs < l.Cols; cs += block {
+		cc := min(block, l.Cols-cs)
+		for j := 0; j < cc; j++ {
+			if err := w.WriteByte(','); err != nil {
+				return err
+			}
+			if err := writeCSVField(w, strconv.Itoa(cs+j)); err != nil {
+				return err
+			}
 		}
-		for cs := 0; cs < l.Cols; cs += defaultPageCols {
-			cc := min(defaultPageCols, l.Cols-cs)
-			start, count := sliceRequest(l, rs, cs, rc, cc)
+	}
+	if err := w.WriteByte('\n'); err != nil {
+		return err
+	}
+
+	if report != nil {
+		report(CSVProgress{Done: 0, Total: total, Stage: CSVStageRead})
+	}
+	for rs := 0; rs < total; rs++ {
+		if report != nil {
+			report(CSVProgress{Done: rs, Total: total, Stage: CSVStageRead})
+		}
+		if err := writeCSVField(w, strconv.Itoa(rs)); err != nil {
+			return err
+		}
+		for cs := 0; cs < l.Cols; cs += block {
+			cc := min(block, l.Cols-cs)
+			start, count := sliceRequest(l, rs, cs, 1, cc)
 			slice, err := rd.ReadSlice(node, start, count)
 			if err != nil {
 				return err
@@ -108,21 +220,24 @@ func writeCSVAll(cw *csv.Writer, l TableLayout, node *hdf5.Node, rd Reader, dt h
 			if slice == nil {
 				return fmt.Errorf("读取结果为空")
 			}
-			for i := 0; i < rc; i++ {
-				for j := 0; j < cc; j++ {
-					idx := i*cc + j
-					v := "—"
-					if idx >= 0 && idx < len(slice.Values) {
-						v = formatNumber(dt, slice.Values[idx])
-					}
-					rows[i] = append(rows[i], v)
+			for j := 0; j < cc; j++ {
+				if err := w.WriteByte(','); err != nil {
+					return err
+				}
+				v := "—"
+				if j < len(slice.Values) {
+					v = formatNumber(dt, slice.Values[j])
+				}
+				if err := writeCSVField(w, v); err != nil {
+					return err
 				}
 			}
 		}
-		for _, row := range rows {
-			if err := cw.Write(row); err != nil {
-				return err
-			}
+		if err := w.WriteByte('\n'); err != nil {
+			return err
+		}
+		if report != nil {
+			report(CSVProgress{Done: rs + 1, Total: total, Stage: CSVStageWrite})
 		}
 	}
 	return nil
@@ -132,22 +247,27 @@ func writeCSVAll(cw *csv.Writer, l TableLayout, node *hdf5.Node, rd Reader, dt h
 func (a *App) csvWrite(l TableLayout, scope CSVExportScope) CSVWriteFunc {
 	sl := l
 	sl.Leading = append([]uint64(nil), l.Leading...)
+	sl.Chunk = append([]uint64(nil), l.Chunk...)
 	node := a.Current
 	rd := a.reader()
 	dt := a.datatype()
 	rs, rc, cs, cc := a.pageWindow(l)
-	return func(w io.Writer) error {
-		cw := csv.NewWriter(w)
+	return func(w io.Writer, report func(CSVProgress)) error {
+		bw := bufio.NewWriterSize(w, 64<<10)
 		var err error
 		if scope == CSVScopeAll {
-			err = writeCSVAll(cw, sl, node, rd, dt)
+			err = writeCSVAll(bw, sl, node, rd, dt, report)
 		} else {
+			cw := csv.NewWriter(bw)
 			err = writeCSVRegion(cw, sl, node, rd, dt, rs, cs, rc, cc, true)
+			if err == nil {
+				cw.Flush()
+				err = cw.Error()
+			}
 		}
-		if err != nil {
-			return err
+		if err == nil {
+			err = bw.Flush()
 		}
-		cw.Flush()
-		return cw.Error()
+		return err
 	}
 }

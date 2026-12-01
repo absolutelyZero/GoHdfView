@@ -201,22 +201,30 @@ jobs:
         with:
           name: "GoHdfView ${{ github.ref_name }}"
           body: |
-            本次更新（v0.2.0）：
+            本次更新（v0.3.0）：
 
-            - 支持同时打开多个 HDF5 文件：所有文件在同一棵对象树中作为顶层节点，选中哪个节点就显示哪个文件的数据；展开/选中/视图/分页状态按文件隔离，重复打开同一文件自动定位到已有根节点
-            - 数据表可单独拉到独立窗口，便于多窗口并排对比；独立窗口沿用主窗口深色主题并自绘深色标题栏
-            - 数据表支持导出 CSV，可选「当前页」或「整个数据集」，仅导出数值数据集；导出完成后可直接打开文件或所在文件夹
-            - 表格行号列冻结：横向滚动数据列时行号列始终可见，并带不透明背景与分隔线
+            - 大批量数据导出重构：按 HDF5 存储块边界对齐读取，37 × 3,057,384 的数据集整集导出从约 33 分钟缩短到约 17 秒（读取次数约 61148 → 1739），内存占用稳定
+            - 表头与数据改为流式写出并加缓冲，不再一次性构造数百万个字符串
+            - 导出按钮就地显示进度：按钮置灰，文字右侧显示进度圈与百分比，长时间读取时保持活动动画，取代原来的独立进度弹窗
+            - 导出失败自动清理临时文件，不会留下不完整的 CSV
             - 保留 macOS（Intel amd64 / Apple Silicon arm64）与 Windows amd64 构建产物
 
             打开 HDF5 文件，浏览对象树、元数据与属性；数据集支持分页表格与灰度图像两种视图。纯 Go 实现，不依赖 HDF5 C 库与 WebView2，单文件 exe / 应用包双击即用；只读，不修改被打开的文件。
 
-            平台产物（解压后运行）：
+            What's new in v0.3.0:
+
+            - Reworked large-dataset CSV export: reads are aligned to HDF5 storage chunk boundaries. Exporting a 37 x 3,057,384 dataset dropped from ~33 minutes to ~17 seconds (ReadSlice calls ~61,148 -> 1,739) with stable memory usage.
+            - Streaming, buffered header and data writing - no more building millions of strings up front.
+            - In-place progress on the export button: it is disabled while exporting and shows a progress ring plus percentage next to its label, with a live animation during long reads - no separate dialog.
+            - Failed exports clean up their temporary files, leaving no partial CSV behind.
+            - macOS (Intel amd64 / Apple Silicon arm64) and Windows amd64 builds continue to be provided.
+
+            平台产物（Platform builds，解压后运行 / run after extracting）：
 
             - Windows amd64：GoHdfView.exe，也可从命令行传入文件路径；未签名 exe 在部分 Windows 上首次运行会提示「未知发布者」，属预期行为。
             - macOS Intel（amd64）与 Apple Silicon（arm64）：GoHdfView.app。未签名且未经公证，首次打开需右键 → 打开，或在「系统设置 → 隐私与安全性」中允许；按芯片选对应架构的包。
 
-            仅支持 HDF5（不支持 HDF4）。每个 zip 都附有同名 .sha256 校验文件，可用 sha256sum -c（macOS 为 shasum -a 256 -c）校验。
+            仅支持 HDF5（不支持 HDF4）。每个 zip 都附有同名 .sha256 校验文件，可用 sha256sum -c（macOS 为 shasum -a 256 -c）校验。Only HDF5 is supported (not HDF4). Each zip ships a matching .sha256 file; verify with sha256sum -c (or shasum -a 256 -c on macOS).
           files: |
             artifacts/GoHdfView-windows-amd64/*.zip
             artifacts/GoHdfView-windows-amd64/*.sha256

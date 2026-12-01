@@ -17,7 +17,7 @@ import (
 )
 
 // appVersion 是应用自身的版本，与 mygo.json 的 version 保持一致。
-const appVersion = "0.1.1"
+const appVersion = "0.3.0"
 
 // 右侧工作区的三个标签页（viewer-shell 的「视图切换」）。
 const (
@@ -411,7 +411,7 @@ func (a *app) openDialog() {
 }
 
 // saveCSV 是注入到 view 的导出处理器：弹出保存对话框后用临时文件原子写入。
-// scope 仅用于默认文件名提示；实际 CSV 内容由 write 决定。
+// 整集导出期间导出按钮置灰，按钮文字右侧就地显示进度圈与百分比。
 func (a *app) saveCSV(scope view.CSVExportScope, write view.CSVWriteFunc) {
 	name := "data.csv"
 	if scope == view.CSVScopeAll {
@@ -428,9 +428,30 @@ func (a *app) saveCSV(scope view.CSVExportScope, write view.CSVWriteFunc) {
 			},
 		})
 		if err != nil || path == "" {
-			return // 取消：不产生文件
+			return // 取消保存：不产生文件
 		}
-		if err := writeCSVFile(path, write); err != nil {
+
+		// 整集导出：保存确认后立即置灰导出按钮，再开始写入。
+		var prog *exportProgress
+		if scope == view.CSVScopeAll {
+			prog = newExportProgress()
+			a.publishExportProgress(&view.CSVExportProgress{Active: true})
+		}
+		var report func(view.CSVProgress)
+		if prog != nil {
+			report = func(pg view.CSVProgress) {
+				if prog.report(pg) {
+					done, total := prog.snapshot()
+					a.publishExportProgress(&view.CSVExportProgress{Done: done, Total: total, Active: true})
+				}
+			}
+		}
+
+		err = writeCSVFile(path, write, report)
+		if prog != nil {
+			a.publishExportProgress(nil)
+		}
+		if err != nil {
 			a.reportExportError(err)
 			return
 		}
@@ -488,12 +509,22 @@ func (a *app) revealExported(path string) {
 	mygo.Shell.ShowItemInFolder(path)
 }
 
+// publishExportProgress 把进度变更切回主线程后写回 view.App。
+func (a *app) publishExportProgress(p *view.CSVExportProgress) {
+	set := func() { a.state.SetExportProgress(p) }
+	if a.win != nil {
+		a.win.Update(set)
+		return
+	}
+	set()
+}
+
 // writeCSVFile 用临时文件 + 原子重命名把 CSV 写到 path；失败时清理临时文件。
-func writeCSVFile(path string, write view.CSVWriteFunc) error {
+func writeCSVFile(path string, write view.CSVWriteFunc, report func(view.CSVProgress)) error {
 	tmp := path + ".tmp"
 	f, err := os.Create(tmp)
 	if err == nil {
-		err = write(f)
+		err = write(f, report)
 		if cerr := f.Close(); err == nil {
 			err = cerr
 		}

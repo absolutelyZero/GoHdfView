@@ -422,10 +422,10 @@ func TestWriteCSVFile(t *testing.T) {
 	t.Run("成功写入", func(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "data.csv")
-		err := writeCSVFile(path, func(w io.Writer) error {
+		err := writeCSVFile(path, func(w io.Writer, _ func(view.CSVProgress)) error {
 			_, e := w.Write([]byte("#,0\n0,1\n"))
 			return e
-		})
+		}, nil)
 		if err != nil {
 			t.Fatalf("writeCSVFile: %v", err)
 		}
@@ -441,7 +441,7 @@ func TestWriteCSVFile(t *testing.T) {
 	t.Run("写入失败清理临时文件", func(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "data.csv")
-		err := writeCSVFile(path, func(io.Writer) error { return errors.New("boom") })
+		err := writeCSVFile(path, func(io.Writer, func(view.CSVProgress)) error { return errors.New("boom") }, nil)
 		if err == nil {
 			t.Fatal("应返回写入错误")
 		}

@@ -106,6 +106,8 @@ type TableLayout struct {
 	Kind readKind
 	// Dims 是完整维度，用于计算切片起点。
 	Dims []uint64
+	// Chunk 是数据集的存储块形状（连续存储时为空），用于整集导出按块对齐读取。
+	Chunk []uint64
 	// OK 为 false 时 Info 读取失败。
 	OK bool
 	// Reason 说明为什么不能显示数据。
@@ -128,7 +130,7 @@ func (a *App) Layout() TableLayout {
 	}
 	a.curInfo = info
 
-	out := TableLayout{Rank: info.Rank, Dims: info.Shape, OK: true}
+	out := TableLayout{Rank: info.Rank, Dims: info.Shape, Chunk: append([]uint64(nil), info.Layout.ChunkDims...), OK: true}
 	switch {
 	case info.Datatype.IsString():
 		out.Kind = readStrings

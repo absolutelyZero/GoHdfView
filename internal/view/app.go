@@ -113,6 +113,10 @@ type App struct {
 	// 为 nil 时视图不显示导出入口（如测试环境）。
 	csvExporter func(CSVExportScope, CSVWriteFunc)
 
+	// exportProgress 保存整集导出期间的就地进度；nil 表示当前没有导出。
+	// 由导出处理器在启动/结束时写入，按钮据此置灰并显示百分比。
+	exportProgress *CSVExportProgress
+
 	// tableDetacher 由 main.go 注入：把当前数据表在独立窗口打开。
 	// 为 nil 时视图不显示「独立窗口」入口。
 	tableDetacher func()
@@ -169,6 +173,26 @@ type App struct {
 	// Image 是图像视图的状态。
 	Image ImageState
 }
+
+// CSVExportProgress 是一次整集导出的可订阅进度快照。
+// Done/Total 按行计；Active 为 false 时按钮恢复正常。
+type CSVExportProgress struct {
+	Done   int
+	Total  int
+	Active bool
+}
+
+// SetExportProgress 更新就地导出进度；传 nil 表示导出结束。
+// 状态变更通过 invalidate 请求下一帧重绘（按钮置灰与进度圈）。
+func (a *App) SetExportProgress(p *CSVExportProgress) {
+	a.exportProgress = p
+	if a.invalidate != nil {
+		a.invalidate()
+	}
+}
+
+// ExportProgress 返回当前导出进度快照。
+func (a *App) ExportProgress() *CSVExportProgress { return a.exportProgress }
 
 // NewApp 创建空状态的应用。
 func NewApp() *App {

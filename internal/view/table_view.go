@@ -199,7 +199,27 @@ func tableToolbar(c *ui.Context, app *App, l TableLayout) {
 }
 
 // exportButton 是「导出 CSV」入口：菜单给出当前页与整个数据集两个选项。
+// 整集导出进行中时按钮置灰，文字右侧就地显示进度圈与百分比。
 func exportButton(c *ui.Context, app *App, l TableLayout) {
+	if pg := app.ExportProgress(); pg != nil && pg.Active {
+		pct := -1.0
+		if pg.Total > 0 {
+			pct = float64(pg.Done) / float64(pg.Total)
+			if pct > 1 {
+				pct = 1
+			}
+		}
+		b := ui.ButtonBase(c).Padding(4, 10).Radius(5).Border(1, ColLine)
+		b.Disabled(true)
+		b.Children(func() {
+			ui.Row(c).AlignItems(ui.Center).Gap(5).Children(func() {
+				ui.Text(c, "导出 CSV").FontSize(12).TextColor(ColDim).SingleLine()
+				ui.Text(c, exportProgressLabel(pg)).FontSize(11).TextColor(ColAccent).SingleLine()
+				exportProgressRing{pct: pct}.view(c)
+			})
+		})
+		return
+	}
 	b := GhostButton(c, "导出 CSV", nil)
 	b.PopoverMenuButton(func(m *ui.Menu) {
 		if m.Item("当前页").Chosen() {
