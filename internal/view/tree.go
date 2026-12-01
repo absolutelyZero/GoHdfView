@@ -102,12 +102,47 @@ func Tree(c *ui.Context, app *App) {
 				ui.Text(c, "→ "+n.LinkInfo).FontSize(12).TextColor(ColMute).SingleLine()
 			}
 			ui.Box(c).Width(10).Shrink(0)
+			// 文件根节点（depth 0）的右键菜单：与顶栏「文件」菜单一致。
+			// 回调由 main.go 注入；未注入时不显示菜单项，避免测试环境触发系统操作。
+			if isFileRoot(app, id) && (app.closeFile != nil || app.revealFile != nil) {
+				name.Label("文件根节点")
+				name.ContextMenu(func(m *ui.Menu) {
+					app.fileRootMenu(m, id)
+				})
+			}
 		})
 		el.Grow(1)
 		if el.Changed() {
 			app.syncRow()
 		}
 	})
+}
+
+// isFileRoot 报告 id 是否是当前可见的文件根节点。
+func isFileRoot(app *App, id hdf5.NodeID) bool {
+	for _, root := range filteredRoots(app) {
+		if root == id {
+			return true
+		}
+	}
+	return false
+}
+
+// fileRootMenu 构建文件根节点的右键菜单。
+// 右键发生在根节点行上，列表已选中该行，这里直接对所属文件执行操作。
+func (app *App) fileRootMenu(m *ui.Menu, id hdf5.NodeID) {
+	// 只在真正选中菜单项（build 在选中后的下一帧再次运行）时改状态，
+	// 避免在菜单打开的 build 中途触碰树的选择与代号。
+	if app.closeFile != nil && m.Item("关闭文件").Chosen() {
+		app.Select(id) // 列表仅用 Selected，右键不会自动选中该行；先切到右键所在文件。
+		app.closeFile()
+		if app.invalidate != nil {
+			app.invalidate()
+		}
+	}
+	if app.revealFile != nil && m.Item("打开文件所在目录").Chosen() {
+		app.revealFile(id.File)
+	}
 }
 
 // treeSearch 画侧栏顶部的筛选框，筛选只影响可见行。

@@ -154,6 +154,7 @@ func (a *app) wireState() {
 	st := a.state
 	st.SetCSVExporter(a.saveCSV)
 	st.SetTableDetacher(a.openTableInWindow)
+	st.SetFileActions(a.closeFile, a.revealFile)
 	if a.win == nil {
 		return
 	}
@@ -462,6 +463,20 @@ func (a *app) openExported(path string) {
 	if err := mygo.Shell.OpenPath(path); err != nil {
 		a.setError(err)
 	}
+}
+
+// revealFile 在文件管理器中定位当前打开的文件：路径无效时显示非模态提示，
+// 不调用 Shell 也不影响当前文档。供对象树文件根节点右键菜单调用。
+func (a *app) revealFile(file string) {
+	if file == "" {
+		a.setError(fmt.Errorf("文件路径无效，无法打开所在目录"))
+		return
+	}
+	if _, err := os.Stat(file); err != nil {
+		a.setError(fmt.Errorf("无法定位文件 %s：%w", file, err))
+		return
+	}
+	a.revealExported(file)
 }
 
 // revealExported 在文件管理器中定位导出的 CSV。

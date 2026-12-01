@@ -611,6 +611,70 @@ func absFixture(t *testing.T, name string) string {
 	return abs
 }
 
+// TestRevealFile 覆盖任务 1.3/1.4：定位文件走注入的 Shell 回调；
+// 路径无效时只显示非模态提示、不调用 Shell。
+func TestRevealFile(t *testing.T) {
+	a, _ := newTester(t)
+	var revealed string
+	a.revealExportedFile = func(p string) { revealed = p }
+
+	path := absFixture(t, "basic.h5")
+	a.revealFile(path)
+	if revealed != path {
+		t.Fatalf("应定位到 %q，实际 %q", path, revealed)
+	}
+	if a.errMsg != "" {
+		t.Fatalf("有效路径不应报错，实际 %q", a.errMsg)
+	}
+
+	revealed = ""
+	a.revealFile("")
+	if revealed != "" {
+		t.Fatalf("空路径不应调用 Shell，实际 %q", revealed)
+	}
+	if a.errMsg == "" {
+		t.Fatal("空路径应显示非模态错误提示")
+	}
+
+	a.errMsg = ""
+	a.revealFile(filepath.Join(t.TempDir(), "missing.h5"))
+	if revealed != "" {
+		t.Fatalf("不存在的路径不应调用 Shell，实际 %q", revealed)
+	}
+	if a.errMsg == "" {
+		t.Fatal("不存在的路径应显示非模态错误提示")
+	}
+}
+
+// TestDetachedWindowPagerVisible 覆盖任务 2.1/2.2/2.5：
+// 真实 detachedTableView 视图在 1000×700 独立窗口里底栏必须可见。
+func TestDetachedWindowPagerVisible(t *testing.T) {
+	a, _ := newTester(t)
+	a.openFile(fixture("basic.h5"))
+	if err := a.state.SelectPath("/matrix"); err != nil {
+		t.Fatal(err)
+	}
+	st := view.NewApp()
+	if err := st.AddDocument(a.state.Document()); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SelectPath("/matrix"); err != nil {
+		t.Fatal(err)
+	}
+
+	tt := ui.NewTester(detachedTableView(st, "matrix"), 1000, 700)
+	tt.Frame()
+	for _, label := range []string{"下一屏", "定位", "跳至"} {
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("独立窗口缺少 %q，texts %q", label, tt.Texts())
+		}
+		if r.H <= 0 || r.Y+r.H > 700 {
+			t.Fatalf("独立窗口 %q 被挤出视口：%+v", label, r)
+		}
+	}
+}
+
 // TestTreeRootSelectionSwitches 覆盖任务 3.1：选中不同文件的树节点即切换数据来源。
 func TestTreeRootSelectionSwitches(t *testing.T) {
 	a, tt := newTester(t)

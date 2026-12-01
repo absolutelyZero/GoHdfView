@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"image"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/egoist/mygo/ui"
@@ -478,5 +479,60 @@ func TestSelectKeepsObjectWhenAncestorCollapsed(t *testing.T) {
 
 	if app.Current == nil || app.Current.Path != "/g/d" {
 		t.Fatalf("折叠后当前对象应保留，实际 %+v", app.Current)
+	}
+}
+
+// TestFileRootContextMenu 覆盖任务 1.1/1.2/1.3：
+// 文件根节点右键菜单包含「关闭文件」与「打开文件所在目录」，
+// 选择后分别调用注入的处理器；非根节点不挂该菜单。
+func TestFileRootContextMenu(t *testing.T) {
+	src := newFake()
+	src.root.ID.File = "/tmp/test.h5"
+	src.addDataset(src.root, "data")
+	app := NewApp()
+	if err := app.SetSource(src); err != nil {
+		t.Fatalf("SetSource: %v", err)
+	}
+	var closed, revealed string
+	app.SetFileActions(func() { closed = "yes" }, func(p string) { revealed = p })
+	tt := ui.NewTester(themedTree(app), 900, 600)
+	tt.Frame()
+
+	// 根节点名是 "/"，用专属 Label 命中绘制的文本而非无障碍标签。
+	if err := tt.RightClick("文件根节点"); err != nil {
+		t.Fatalf("RightClick 根节点: %v", err)
+	}
+	menu := tt.Menu()
+	if !slices.Contains(menu, "关闭文件") || !slices.Contains(menu, "打开文件所在目录") {
+		t.Fatalf("根节点右键菜单应含两项，实际 %q", menu)
+	}
+
+	if err := tt.ChooseMenuItem("关闭文件"); err != nil {
+		t.Fatalf("ChooseMenuItem 关闭文件: %v", err)
+	}
+	tt.Frame()
+	if closed != "yes" {
+		t.Fatalf("选择关闭文件应调用 closeFile 回调")
+	}
+
+	tt.Frame()
+	if err := tt.RightClick("文件根节点"); err != nil {
+		t.Fatalf("再次 RightClick 根节点: %v", err)
+	}
+	if err := tt.ChooseMenuItem("打开文件所在目录"); err != nil {
+		t.Fatalf("ChooseMenuItem 打开文件所在目录: %v", err)
+	}
+	tt.Frame()
+	if revealed != "/tmp/test.h5" {
+		t.Fatalf("revealFile 应收到根节点所属文件路径，实际 %q", revealed)
+	}
+
+	// 数据集子节点不应挂文件根节点菜单。
+	if err := tt.RightClick("data"); err != nil {
+		t.Fatalf("RightClick 子节点: %v", err)
+	}
+	menu = tt.Menu()
+	if slices.Contains(menu, "关闭文件") || slices.Contains(menu, "打开文件所在目录") {
+		t.Fatalf("非根节点不应显示文件菜单，实际 %q", menu)
 	}
 }

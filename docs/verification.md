@@ -177,3 +177,22 @@
 | 选中行高亮 | 行底色 `#191E22`、类型图标琥珀色 `#E0A64A`、名称亮色 `#E7EAED` 且加粗、维度概要暖灰 `#8A7B5A` |
 | 切换选中 | 原行恢复普通样式，同一时刻最多一行高亮 |
 | 其余界面 | 侧栏筛选框、表格数据视图、面包屑、属性列表的字号与配色保持不变 |
+
+## tree-context-menu-and-pager-diagnosis（2026-11-30）
+
+本变更实现对象树文件根节点右键菜单，并修复独立数据表窗口底栏（翻页 / 定位）被挤出可视区的问题。界面说明见 docs/user-guide.md。
+
+| Scenario | 结论 | 证据 |
+| --- | --- | --- |
+| 根节点右键显示菜单 | 通过（headless） | `TestFileRootContextMenu`：右键根节点名称弹出菜单，含「关闭文件」「打开文件所在目录」，右键前根节点被选中 |
+| 从右键菜单关闭文件 | 通过（headless） | `TestFileRootContextMenu` 选择「关闭文件」后 `app.closeFile` 被调用、触发重绘；复用 `TestCloseFile` 的空状态断言语义 |
+| 从右键菜单打开目录 | 仅代码级 | 选择「打开文件所在目录」调用 `a.revealFile(file)` → `a.revealExported` → `mygo.Shell.ShowItemInFolder`；`TestRevealFile` 断言有效路径调用注入函数、空路径显示非模态错误 |
+| 定位文件失败不阻塞 | 通过（headless） | `TestRevealFile`：空路径时 `setError` 记错，不调用 Shell，文档保持不变 |
+| 菜单呈现一致 | 仅代码级 | 全仓未调用 `SetMenuPresentation`，沿用 mygo 默认 `SystemMenus`；`Element.ContextMenu` 自动跟随窗口菜单模式，与顶栏菜单一致 |
+| 独立窗口底栏可见 | 通过（headless） | `TestDetachedWindowPagerVisible` 与 `TestPagerVisibleInDetachedLayout`：1000×700 独立窗口布局下「下一屏/右侧列/跳至/D0 输入/D1 输入」均在可视区（Y+H ≤ 700） |
+| 列分页出现 | 通过（headless） | 上述测试使用 37×1531109 假数据集，底部右侧显示「列 0–49 / 1531109」与「左侧列/右侧列」 |
+| 翻页与定位可用 | 通过（headless） | `TestPagerVisibleInDetachedLayout`：点「右侧列」列页 0→1、行页不变；定位 (5,100000) 后行范围 0–36、列范围 100000–100049，无「定位失败」，底栏仍可见 |
+| 主窗口行为一致 | 通过（headless） | 测试在「标题栏 + DataTable 直接嵌套」的独立窗口布局与共用 DataTable 组件下验证，修复点 `dataGrid` 的 `Basis(0)` 同时作用于主窗口与独立窗口 |
+
+根因：独立窗口与 DataTable 的滚动区 `ui.ScrollBoth(c).Grow(1)` 未设 `Basis(0)`，其基础高度取内容高度（37 行 × 行高），把底栏挤出视口；规划阶段「外层 Column.Fill() 嵌套」假设经探针否定。修复：`internal/view/table_view.go` 的 `dataGrid` 给 ScrollBoth 增加 `.Basis(0)`。
+

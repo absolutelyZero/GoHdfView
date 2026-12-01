@@ -39,7 +39,8 @@ func (g gridCol) headColor() ui.Color {
 // dataGrid 画设计稿样式的表格：32px 表头、28px 行高、1px 行分隔线，
 // 列宽固定、超出部分横向滚动。rows 是本页行数，cell 负责填充单元格内容。
 func dataGrid(c *ui.Context, cols []gridCol, rows int, cell func(row, col int)) ui.Element {
-	scroll := ui.ScrollBoth(c).Grow(1)
+	// Basis(0) 让滚动区从零基准起算、只占父容器剩余空间；否则内容高度会把底栏挤出视口。
+	scroll := ui.ScrollBoth(c).Grow(1).Basis(0)
 	scroll.Children(func() {
 		head := ui.Row(c).Height(tableHeadH).Shrink(0).AlignItems(ui.Stretch).
 			Background(ColHeadBg).Sticky().Top(0)

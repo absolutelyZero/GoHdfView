@@ -117,6 +117,12 @@ type App struct {
 	// 为 nil 时视图不显示「独立窗口」入口。
 	tableDetacher func()
 
+	// closeFile 与 revealFile 由 main.go 注入：对象树文件根节点的右键菜单
+	// 分别调用它们关闭当前文件、在文件管理器中定位文件。
+	// 为 nil 时右键菜单不显示对应入口，避免测试环境触发真实系统操作。
+	closeFile  func()
+	revealFile func(string)
+
 	// gen 是表格请求的代号，每次换对象或翻页自增。
 	// 迟到的读取结果因代号不符被丢弃（任务 5.7）。
 	gen uint64
@@ -409,6 +415,12 @@ func (a *App) SetCSVExporter(fn func(CSVExportScope, CSVWriteFunc)) { a.csvExpor
 
 // SetTableDetacher 注入独立窗口打开处理器；传 nil 禁用该入口。
 func (a *App) SetTableDetacher(fn func()) { a.tableDetacher = fn }
+
+// SetFileActions 注入文件根节点右键菜单使用的处理器；传 nil 禁用对应入口。
+func (a *App) SetFileActions(closeFn func(), revealFn func(string)) {
+	a.closeFile = closeFn
+	a.revealFile = revealFn
+}
 
 // CanDetachTable 报告是否显示「独立窗口」入口。
 func (a *App) CanDetachTable() bool { return a.tableDetacher != nil }

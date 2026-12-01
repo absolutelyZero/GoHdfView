@@ -1086,3 +1086,72 @@ func TestTableFrozenGutterInOtherTableKinds(t *testing.T) {
 		}
 	})
 }
+
+// TestPagerVisibleInDetachedLayout 覆盖任务 2.5/2.6：
+// 独立窗口用「标题栏 + 直接 DataTable」布局时，行分页、定位与列分页
+// 必须在视口内可见。此前 dataGrid 的 ScrollBoth 没有 Basis(0)，
+// 37 行内容把 Grow(1) 的 basis 撑到内容高度，把底栏挤出窗口（H=0）。
+func TestPagerVisibleInDetachedLayout(t *testing.T) {
+	app := tableApp(t, []uint64{37, 1531109}, &fakeReader{})
+	// 复刻 main.go detachedTableView：外层 Column.Fill() 包标题栏 + DataTable。
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Children(func() {
+			ui.Row(c).Shrink(0).Height(46)
+			DataTable(c, app)
+		})
+	}, 1000, 700)
+	tt.Frame()
+
+	for _, label := range []string{"行 0–36 / 37", "下一屏", "定位", "跳至", "列 0–49 / 1531109", "右侧列"} {
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("独立窗口底栏缺少 %q，texts %q", label, tt.Texts())
+		}
+		if r.H <= 0 || r.Y+r.H > 700 {
+			t.Fatalf("%q 被挤出视口：%+v", label, r)
+		}
+	}
+
+	// 任务 2.3：列分页点击后列页号变化，行页保持。
+	if err := tt.Click("右侧列"); err != nil {
+		t.Fatalf("Click 右侧列: %v", err)
+	}
+	tt.Frame()
+	if app.Table.RowPage != 0 || app.Table.ColPage != 1 {
+		t.Fatalf("列翻页后应为 (0,1)，实际 (%d,%d)", app.Table.RowPage, app.Table.ColPage)
+	}
+	if r, ok := tt.Find("列 50–99 / 1531109"); !ok || r.H <= 0 || r.Y+r.H > 700 {
+		t.Fatalf("翻页后列范围应仍在视口内，rect=%+v ok=%v texts=%q", r, ok, tt.Texts())
+	}
+
+	// 任务 2.4：快速定位 (5, 100000) 后行/列范围同步更新，底栏仍可见。
+	// 与既有定位测试一致：点击聚焦、Frame 让焦点生效、全选后输入并回车提交。
+	if err := tt.Click("D0 输入"); err != nil {
+		t.Fatalf("Click D0 输入: %v", err)
+	}
+	tt.Frame()
+	tt.Key(selectAllMod, ui.KeyA)
+	tt.Type("5")
+	if err := tt.Click("D1 输入"); err != nil {
+		t.Fatalf("Click D1 输入: %v", err)
+	}
+	tt.Frame()
+	tt.Key(selectAllMod, ui.KeyA)
+	tt.Type("100000")
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	// 37 行不足一屏（defaultPageRows=100），行页保持 0、范围仍为 0–36；
+	// 列方向一次跳 50 列，定位到 100000 后列页应为第 2000 页。
+	if app.Table.RowPage != 0 || app.Table.ColPage != 2000 {
+		t.Fatalf("定位后页号应为 (0,2000)，实际 (%d,%d)", app.Table.RowPage, app.Table.ColPage)
+	}
+	if !tt.HasText("行 0–36 / 37") || !tt.HasText("列 100000–100049 / 1531109") {
+		t.Fatalf("定位后行/列范围不正确，texts %q", tt.Texts())
+	}
+	if tt.HasText("定位失败") {
+		t.Fatalf("定位不应失败，texts %q", tt.Texts())
+	}
+	if r, ok := tt.Find("下一屏"); !ok || r.H <= 0 || r.Y+r.H > 700 {
+		t.Fatalf("定位后底栏应仍可见，rect=%+v ok=%v", r, ok)
+	}
+}
