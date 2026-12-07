@@ -17,7 +17,7 @@ import (
 )
 
 // appVersion 是应用自身的版本，与 mygo.json 的 version 保持一致。
-const appVersion = "0.3.0"
+const appVersion = "0.4.0"
 
 // 右侧工作区的三个标签页（viewer-shell 的「视图切换」）。
 const (
@@ -633,6 +633,7 @@ func (a *app) view(c *ui.Context) {
 			a.errorBanner(c)
 		}
 		a.statusBar(c)
+		view.VirtualDialogUI(c, a.state)
 	})
 }
 
@@ -879,7 +880,7 @@ func (a *app) titleBlock(c *ui.Context) {
 		ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
 			ui.Text(c, n.Name).FontSize(22).FontWeight(600).
 				TextColor(view.ColText).SingleLine()
-			view.Chip(c, view.TypeChip(n))
+			view.Chip(c, view.TypeChip(a.state, n))
 			ui.Spacer(c).Grow(1)
 			if s := n.DimensionSummary(); s != "" {
 				ui.Text(c, s).Font(view.FontMono).FontSize(11.5).
@@ -1048,7 +1049,7 @@ func (a *app) statusBar(c *ui.Context) {
 // countText 描述当前对象的规模。
 func (a *app) countText(n *hdf5.Node) string {
 	if n.Kind == hdf5.KindDataset {
-		info, err := n.Info()
+		info, err := a.state.NodeInfo(n)
 		if err != nil {
 			return ""
 		}

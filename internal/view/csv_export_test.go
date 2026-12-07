@@ -171,13 +171,12 @@ func TestCSVWriteAllChunkAligned(t *testing.T) {
 	if err := WriteCSVTo(&buf, write); err != nil {
 		t.Fatalf("写 CSV: %v", err)
 	}
-	// 每行 3 列块（50+50+10）× 2 行 = 6 次，而非 110/50 × 2。
-	if len(rd.slices) != 6 {
-		t.Fatalf("应按 chunk 列宽分 2×3=6 块读取，实际 %d 次：%v", len(rd.slices), rd.slices)
+	// 2 行合并为一个行块，列方向仍按 chunk 列宽分 3 块（50+50+10）。
+	if len(rd.slices) != 3 {
+		t.Fatalf("应按 chunk 列宽分 1×3=3 块读取，实际 %d 次：%v", len(rd.slices), rd.slices)
 	}
 	want := []struct{ start, count string }{
-		{"[0 0]", "[1 50]"}, {"[0 50]", "[1 50]"}, {"[0 100]", "[1 10]"},
-		{"[1 0]", "[1 50]"}, {"[1 50]", "[1 50]"}, {"[1 100]", "[1 10]"},
+		{"[0 0]", "[2 50]"}, {"[0 50]", "[2 50]"}, {"[0 100]", "[2 10]"},
 	}
 	for i, w := range want {
 		got := rd.slices[i]
@@ -203,13 +202,11 @@ func TestCSVWriteAllNoChunkWholeRow(t *testing.T) {
 	if err := WriteCSVTo(&bytes.Buffer{}, write); err != nil {
 		t.Fatalf("写 CSV: %v", err)
 	}
-	if len(rd.slices) != 3 {
-		t.Fatalf("无 chunk 时每行一次读取，应 3 次，实际 %d", len(rd.slices))
+	if len(rd.slices) != 1 {
+		t.Fatalf("无 chunk 且仅 3 行时应合并为一次读取，实际 %d", len(rd.slices))
 	}
-	for i, c := range rd.slices {
-		if fmt.Sprint(c.Count) != "[1 120]" {
-			t.Errorf("块 %d 应一次读完整行，实际 %v", i, c.Count)
-		}
+	if fmt.Sprint(rd.slices[0].Count) != "[3 120]" {
+		t.Errorf("应一次读完整行块，实际 %v", rd.slices[0].Count)
 	}
 }
 
@@ -223,9 +220,16 @@ func TestCSVWriteAllHugeDataset(t *testing.T) {
 	if err := WriteCSVTo(&buf, write); err != nil {
 		t.Fatalf("写 CSV: %v", err)
 	}
-	const wantBlocks = 37 * 47 // 每行 ceil(3057384/65536)=47 块
+	// 行块：单次读取不超过 8,388,608 元素，chunk 列宽 65536 → 每块 128 行；
+	// 37 行分为 19 个行块（18×128 + 1×1），列方向每块 47 列块。
+	const wantBlocks = 19 * 47
 	if len(rd.slices) != wantBlocks {
-		t.Fatalf("读取次数应与存储块数同量级 %d，实际 %d", wantBlocks, len(rd.slices))
+		t.Fatalf("读取次数应为 19 行块×47 列块=%d，实际 %d", wantBlocks, len(rd.slices))
+	}
+	for _, c := range rd.slices {
+		if got := c.Count[1]; got != 65536 && got != 3057384%65536 {
+			t.Fatalf("列块宽度应为 65536 或末块余数，实际 %d", got)
+		}
 	}
 	if got := strings.Count(buf.String(), "\n"); got != 38 {
 		t.Errorf("应有表头 + 37 行 = 38 行，实际 %d", got)
@@ -272,6 +276,60 @@ func TestCSVWriteAllProgress(t *testing.T) {
 	}
 	if reports[len(reports)-1].Done != 4 {
 		t.Errorf("最终进度 Done 应为 4，实际 %+v", reports[len(reports)-1])
+	}
+	for i := 1; i < len(reports); i++ {
+		if reports[i].Done < reports[i-1].Done {
+			t.Fatalf("进度 Done 必须单调不减：第 %d 个 %d < 前一个 %d", i, reports[i].Done, reports[i-1].Done)
+		}
+	}
+}
+
+// TestCSVWriteAllRowBlockFewColumns 覆盖行多列少的虚拟数据集场景：
+// 5 行 × 3 列应合并为一次 [5 3] 读取，而不是 5 次单行读取。
+func TestCSVWriteAllRowBlockFewColumns(t *testing.T) {
+	rd := &csvFixedReader{value: 7}
+	app := chunkedApp(t, []uint64{5, 3}, []uint64{1, 3}, &fakeReader{})
+	app.SetReader(rd)
+	write := app.csvWrite(app.Layout(), CSVScopeAll)
+	var buf bytes.Buffer
+	if err := WriteCSVTo(&buf, write); err != nil {
+		t.Fatalf("写 CSV: %v", err)
+	}
+	if len(rd.calls) != 1 {
+		t.Fatalf("5×3 应合并为 1 次读取，实际 %d 次: %+v", len(rd.calls), rd.calls)
+	}
+	got := rd.calls[0]
+	if len(got.Count) != 2 || got.Count[0] != 5 || got.Count[1] != 3 {
+		t.Fatalf("读取应为 count=[5 3]，实际 %+v", got)
+	}
+	if lines := strings.Count(buf.String(), "\n"); lines != 6 {
+		t.Errorf("应有表头 + 5 行 = 6 行，实际 %d", lines)
+	}
+}
+
+// TestCSVWriteAllRowBlockLargeRows 覆盖 1000×2 的行块读取：
+// 一次读取 1000 行 × 2 列，CSV 行数与进度正确。
+func TestCSVWriteAllRowBlockLargeRows(t *testing.T) {
+	rd := &csvFixedReader{value: 1}
+	app := chunkedApp(t, []uint64{1000, 2}, []uint64{1, 2}, &fakeReader{})
+	app.SetReader(rd)
+	write := app.csvWrite(app.Layout(), CSVScopeAll)
+	var reports []CSVProgress
+	var buf bytes.Buffer
+	if err := write(&buf, func(p CSVProgress) { reports = append(reports, p) }); err != nil {
+		t.Fatalf("写 CSV: %v", err)
+	}
+	if len(rd.calls) != 1 {
+		t.Fatalf("1000×2 应合并为 1 次读取，实际 %d 次", len(rd.calls))
+	}
+	if len(rd.calls[0].Count) != 2 || rd.calls[0].Count[0] != 1000 || rd.calls[0].Count[1] != 2 {
+		t.Fatalf("读取应为 count=[1000 2]，实际 %+v", rd.calls[0])
+	}
+	if lines := strings.Count(buf.String(), "\n"); lines != 1001 {
+		t.Errorf("应有表头 + 1000 行 = 1001 行，实际 %d", lines)
+	}
+	if len(reports) == 0 || reports[len(reports)-1].Done != 1000 {
+		t.Errorf("最终进度 Done 应为 1000，实际 %+v", reports)
 	}
 }
 

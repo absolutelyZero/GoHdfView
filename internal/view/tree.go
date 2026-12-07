@@ -16,6 +16,15 @@ var (
 	treeSelID   hdf5.NodeID
 )
 
+// isRowSelected 报告给定行是否属于当前多选集合。
+// mygo 的多选由 ListState.Selection 维护，高亮键是 NodeID（见 List.Key）。
+func isRowSelected(app *App, row int) bool {
+	if row < 0 || row >= app.Tree.Rows() {
+		return false
+	}
+	return virtualSelection.Has(app.Tree.Item(row))
+}
+
 // Tree 画 A · 仪器风格的侧栏对象树：筛选框 + 28px 行高的树，
 // 行内依次是展开箭头、类型图标、名称与维度概要。
 func Tree(c *ui.Context, app *App) {
@@ -26,6 +35,7 @@ func Tree(c *ui.Context, app *App) {
 		return
 	}
 	app.applyPending()
+	SyncVirtualSelection()
 
 	treeSearch(c, app)
 	if treeFilter != treeApplied {
@@ -47,6 +57,15 @@ func Tree(c *ui.Context, app *App) {
 	}
 
 	app.Tree.List.Selected = &app.TreeRow
+	app.Tree.List.Key = func(row int) any {
+		if row < 0 || row >= app.Tree.Rows() {
+			return hdf5.NodeID{}
+		}
+		return app.Tree.Item(row)
+	}
+	app.Tree.List.Selection = &virtualSelection
+	app.Tree.List.MenuKeepsSelection = true
+	app.Tree.List.CellsStyle = ui.CellsStyle{Row: ColSelRow}
 	app.Tree.List.Label = func(row int) string {
 		n := app.nodes[app.Tree.Item(row)]
 		if n == nil {
@@ -58,7 +77,7 @@ func Tree(c *ui.Context, app *App) {
 	row := -1
 	app.Tree.Prefix = func(r ui.OutlineRow) {
 		row++
-		on := row == app.TreeRow
+		sel := isRowSelected(app, row)
 		// 设计稿的缩进：基础 10px，每层加 15px，箭头与图标之间各留 6px。
 		// 行高由这个 28px 的占位撑起：List 的 RowHeight 只作用于表格。
 		ui.Box(c).Width(float32(10 + r.Depth*15)).Height(28).Shrink(0)
@@ -69,14 +88,14 @@ func Tree(c *ui.Context, app *App) {
 				if r.Open {
 					ic = IconChevronDown
 				}
-				ui.Icon(c, ic).Size(12, 12).TextColor(pick(on, ColText, ColMute))
+				ui.Icon(c, ic).Size(12, 12).TextColor(pick(sel, ColText, ColMute))
 			})
 		} else {
 			ui.Box(c).Width(12).Height(12).Shrink(0)
 		}
 		ui.Box(c).Width(6).Height(1).Shrink(0)
 		if n := app.nodes[app.Tree.Item(row)]; n != nil {
-			kindIcon(c, n, pick(on, ColAccent, ColMute))
+			kindIcon(c, n, pick(sel, ColAccent, ColMute))
 		}
 		ui.Box(c).Width(6).Height(1).Shrink(0)
 	}
@@ -89,19 +108,27 @@ func Tree(c *ui.Context, app *App) {
 			if n == nil {
 				return
 			}
-			on := row == app.TreeRow
-			name := ui.Text(c, n.Name).FontSize(13.5).TextColor(pick(on, ColText, ColName)).SingleLine()
-			if on {
+			// 行体回调的 id 才是本行节点；外层 row 在回调执行时已递增，不能用。
+			sel := virtualSelection.Has(id)
+			name := ui.Text(c, n.Name).FontSize(13.5).TextColor(pick(sel, ColText, ColName)).SingleLine()
+			if sel {
 				name.FontWeight(500)
 			}
 			if s := n.DimensionSummary(); s != "" {
 				ui.Spacer(c)
-				ui.Text(c, s).Font(FontMono).FontSize(11.5).TextColor(pick(on, ColSelDim, ColMute)).SingleLine()
+				ui.Text(c, s).Font(FontMono).FontSize(11.5).TextColor(pick(sel, ColSelDim, ColMute)).SingleLine()
 			}
 			if n.LinkInfo != "" {
 				ui.Text(c, "→ "+n.LinkInfo).FontSize(12).TextColor(ColMute).SingleLine()
 			}
 			ui.Box(c).Width(10).Shrink(0)
+			if n.Kind == hdf5.KindDataset {
+				if n.IsVirtual() {
+					name.ContextMenu(func(m *ui.Menu) { app.virtualMenu(m, id) })
+				} else {
+					name.ContextMenu(func(m *ui.Menu) { app.datasetMenu(m, id) })
+				}
+			}
 			// 文件根节点（depth 0）的右键菜单：与顶栏「文件」菜单一致。
 			// 回调由 main.go 注入；未注入时不显示菜单项，避免测试环境触发系统操作。
 			if isFileRoot(app, id) && (app.closeFile != nil || app.revealFile != nil) {

@@ -317,7 +317,7 @@ func (d *Document) NodeByPath(p string) (*Node, error) {
 
 // Info 返回数据集的元数据。对非数据集节点返回 ErrNotDataset。
 func (n *Node) Info() (*DatasetInfo, error) {
-	if n.Kind != KindDataset || n.ds == nil {
+	if n.Kind != KindDataset || n.ds == nil || n.doc == nil {
 		return nil, ErrNotDataset
 	}
 	n.doc.mu.Lock()
@@ -472,7 +472,7 @@ type GroupInfo struct {
 
 // GroupInfo 返回组的成员数与属性数。
 func (n *Node) GroupInfo() (*GroupInfo, error) {
-	if n.Kind != KindGroup || n.group == nil {
+	if n.Kind != KindGroup || n.group == nil || n.doc == nil {
 		return nil, ErrNotGroup
 	}
 	kids, err := n.Children()
@@ -501,6 +501,9 @@ func (n *Node) GroupInfo() (*GroupInfo, error) {
 // 单个属性读取失败不会中断整个列表：该条目的 Error 字段记录原因，
 // 其余属性照常显示（对应「单对象降级不影响整份文件」的要求）。
 func (n *Node) Attributes() ([]AttributeInfo, error) {
+	if n.doc == nil {
+		return nil, ErrClosed
+	}
 	n.doc.mu.Lock()
 	defer n.doc.mu.Unlock()
 	if n.doc.closed {

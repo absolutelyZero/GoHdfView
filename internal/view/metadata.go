@@ -75,7 +75,8 @@ func groupMetadata(c *ui.Context, app *App, n *hdf5.Node) {
 
 // datasetMetadata 显示数据空间、数据类型与存储布局（任务 4.2–4.3）。
 func datasetMetadata(c *ui.Context, app *App, n *hdf5.Node) {
-	info, err := n.Info()
+	// 用 app.info 而非 n.Info，使会话内虚拟数据集也能显示虚拟形状与统一类型。
+	info, err := app.info(n)
 	if err != nil {
 		section(c, "数据集信息", func() {
 			ui.Text(c, "读取失败："+err.Error()).FontSize(11.5).TextColor(ColMute)

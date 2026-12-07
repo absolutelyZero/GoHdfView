@@ -127,5 +127,8 @@ func (m routedMeta) Info(n *hdf5.Node) (*hdf5.DatasetInfo, error) {
 	if meta := m.src.metas[file]; meta != nil {
 		return meta.Info(n)
 	}
+	if n.IsVirtual() {
+		return nil, hdf5.ErrNotDataset
+	}
 	return n.Info()
 }

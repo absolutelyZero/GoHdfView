@@ -195,4 +195,60 @@
 | 主窗口行为一致 | 通过（headless） | 测试在「标题栏 + DataTable 直接嵌套」的独立窗口布局与共用 DataTable 组件下验证，修复点 `dataGrid` 的 `Basis(0)` 同时作用于主窗口与独立窗口 |
 
 根因：独立窗口与 DataTable 的滚动区 `ui.ScrollBoth(c).Grow(1)` 未设 `Basis(0)`，其基础高度取内容高度（37 行 × 行高），把底栏挤出视口；规划阶段「外层 Column.Fill() 嵌套」假设经探针否定。修复：`internal/view/table_view.go` 的 `dataGrid` 给 ScrollBoth 增加 `.Basis(0)`。
+## add-virtual-dataset（2026-12-03）
 
+本变更在会话内把多个数值数据集按指定轴逻辑拼接为一个虚拟数据集，全程不写源文件。创建对话框为单页，提供名称、拼接轴、成员顺序、统一类型、填充值与实时校验预览。
+
+| Scenario | 结论 | 证据 |
+| --- | --- | --- |
+| 多数据集创建与轴拼接 | 通过 | `TestValidateVirtualMembers` / `TestNewVirtualDataset` 校验秩一致、非轴维度一致、数值类型与 uint64 溢出；虚拟形状按成员顺序累加 |
+| 惰性切片映射 | 通过 | `TestMemberAt` 覆盖首/中/末成员与边界坐标；`TestSplitSegments` / `TestSplitSegmentsLarge` 覆盖跨成员拆分与超过 `DefaultReadLimit/8` 的再切分 |
+| 表格分页与快速定位 | 通过 | `TestVirtualDatasetInfoAndLayout` / `TestVirtualDatasetImageAndCSVPaths` 验证跨成员边界页 start=[3,1] count=[3,2] 返回连续 6 个值；`ReadSlice` 逐段读取并拼接 |
+| 图像视图 | 仅代码级 | `TestVirtualDatasetImageAndCSVPaths`：二维虚拟数据集 `ReadStrided` 逐成员行抽稀；像素值依赖注入的 `readMemberStrided`，headless 未走真实图像布局 |
+| 元数据视图 | 通过 | `datasetMetadata` 改用 `app.info(n)`；`TestVirtualDatasetInfoAndLayout` 断言虚拟形状与统一类型 |
+| CSV 导出 | 仅代码级 | `TestVirtualDatasetCSVSliceMapping` / `TestVirtualDatasetImageAndCSVPaths` 断言 `ReadSlice` 表头、行号与单元格文本路径；真实导出在 headless 以写入路径复现 |
+| 对话框设置项 | 通过 | `TestVirtualDialogRecomputeAndCreate` 验证 8 项设置、实时预览、校验错误、创建按钮可用性与实际创建流程 |
+| 对象树多选与入口 | 通过 | `TestVirtualMultiSelection` 验证 Ctrl/⌘、Shift 范围与右键保持选择；`datasetMenu` 在至少两个数值数据集时启用「创建虚拟数据集…」 |
+| 生命周期与源文件不变 | 通过 | `TestVirtualDatasetLifecycleOnRemoveRoot` 验证关闭成员文件后虚拟数据集注销；`TestInvalidatedVirtualDataset` 验证失效后拒绝读取；全程无写接口调用 |
+| 全量构建与测试 | 通过 | `GOCACHE='D:/newgit/GoHdfView/.gocache-vds' CGO_ENABLED=0 go build ./...` 与 `go test ./...` 均 exit 0；构建缓存目录已清理 |
+
+### 成员源切片与转置（2026-12-03 补充）
+
+创建对话框的每个成员可填写切片 `start:count,…`（留空=整集）并勾选「转置」（仅二维成员）；处理顺序为先按源数据集原始行列切片，再转置，投影结果参与沿指定轴的拼接。读取时按转置逆交换两轴并叠加切片 start 还原源坐标；单元格、图像与导出均按最终虚拟形状计算。无全局转置开关。
+
+| Scenario | 结论 | 证据 |
+| --- | --- | --- |
+| 成员投影（切片→转置） | 通过 | `TestMemberProjectedShapeSliceTranspose` 断言 6×8 切片 1:4,2:3 得 4×3、转置后 3×4 |
+| 切片与转置校验 | 通过 | `TestValidateVirtualMembersSliceTranspose` 覆盖合法组合、切片越界 errVDSSlice 与三维转置 errVDSTranspose |
+| 坐标逆变换 | 通过 | `TestMemberSourceRangeInverse` 验证转置成员投影 (1..2,1..2) 逆变换为源行 2..3、源列 3..4 |
+| ReadSlice 切片与转置 | 通过 | `TestVirtualDatasetSliceTransposeReadSlice` / `TestVirtualDatasetTransposeReadSliceAndStrided` 断言投影值序列与步长读取一致 |
+| 对话框输入与预览 | 通过 | `TestDialogRecomputeSliceTranspose` 验证切片文本解析、基础/投影/最终形状预览与非法输入错误 |
+| 视图集成行列与导出 | 通过 | `TestVirtualSliceTransposeViewLayouts` / `TestVirtualSliceTransposeLocateUsesFinalShape` / `TestVirtualSliceTransposeCSVExportShape` 断言表格、图像、定位与导出按最终 6×2 形状计算 |
+
+夹具：虚拟数据集测试用内存 `Reader` 缝（`readMember` / `readMemberStrided`）注入成员数据，避免给只读 HDF5 访问层加写接口。现有 `internal/hdf5/testdata/` 夹具未改动。
+
+### 实时预览刷新修复（2026-12-03）
+
+发现对话框仅在打开时解析一次切片：编辑切片输入框后预览不更新，且创建时仍用打开时的切片，导致预览与结果不一致（勾选转置却未切片时得到整集拼接尺寸）。修复在对话框每帧调用 `Recompute` 并在创建回调中先重算，使 `SliceText` 始终解析进 `Slice`。回归 `TestDialogRealtimeSliceRecompute` 覆盖「编辑切片文本 → 投影/最终形状即时更新 → 创建形状与预览一致」。
+
+### 手动关闭、多实例与重名提示（2026-12-04）
+
+多个虚拟数据集可在同一会话中共存，每个实例有独立的 NodeID、形状与成员；对象树分别显示，切换选中后表格/图像/元数据/导出按各自形状与成员读取，互不串数据。虚拟数据集节点右键菜单提供「关闭虚拟数据集」，关闭只从对象树和 `App.virtual` 注销该实例，不影响其它虚拟数据集与普通数据集，也不修改源文件。创建校验的重名判定覆盖当前对象树全部节点（普通数据集、组、虚拟数据集），重名时实时预览显示「名称已存在，请另取一个」并禁用创建。
+
+| Scenario | 结论 | 证据 |
+| --- | --- | --- |
+| 多实例共存与隔离 | 通过 | `TestMultipleVirtualDatasetsCoexistAndIsolate`：两个 VDS 注册后树显示两个节点，按各自成员值读取，切换选中后形状与读取互不串数据 |
+| 右键关闭单个实例 | 通过 | `TestVirtualNodeCloseMenu`：菜单含「关闭虚拟数据集」，选择后只注销该实例，另一个 VDS 仍可读 |
+| 全对象树重名提示 | 通过 | `TestDialogDuplicateNameAcrossAllNodes`：与虚拟数据集、组、普通数据集重名均显示「已存在」且禁用创建，不重名可创建 |
+| 全量构建与测试 | 通过 | `CGO_ENABLED=0 go build ./...`、`go test ./...`、`go vet ./...` 全 exit 0（GOCACHE 工作区内绝对路径） |
+
+### 虚拟数据集导出性能与进度修复（2026-12-04）
+
+虚拟数据集经「每成员切片 + 转置」后常呈「行多列少」（例如 3,057,384×3）。原整集 CSV 导出逐行调用 `ReadSlice`，需数百万次读取，进度按行取整后长期显示 0%。现 `writeCSVAll` 改为行块批量读取：单次读取覆盖整个行块的所有列块，块行数由 `DefaultReadLimit/8` 元素上限与列数决定，上限 4096 行；宽数据集仍按 chunk 列宽对齐列块，内存有上界。读取次数从 O(行数×列块数) 降为 O(ceil(行数/行块)×列块数)。进度 Done 在读取阶段推进到行块末尾，写阶段从该值继续，保证单调不减。
+
+| Scenario | 结论 | 证据 |
+| --- | --- | --- |
+| 行多列少合并读取 | 通过 | `TestCSVWriteAllRowBlockFewColumns` / `TestCSVWriteAllRowBlockLargeRows`：5×3 合并为 1 次 `[5 3]`、1000×2 合并为 1 次 `[1000 2]`，CSV 行数正确 |
+| 超宽数据集按 chunk 对齐 | 通过 | `TestCSVWriteAllChunkAligned` / `TestCSVWriteAllHugeDataset` / `TestCSVWriteAllNoChunkWholeRow` 覆盖行块+列块组合，读取次数与存储块同量级 |
+| 进度单调不减 | 通过 | `TestCSVWriteAllProgress` 断言 Done 序列单调不减、最终 Done=总行数 |
+| 全量构建与测试 | 通过 | `CGO_ENABLED=0 go build ./...`、`go test ./...`、`go vet ./...` 全 exit 0（GOCACHE 工作区内绝对路径） |

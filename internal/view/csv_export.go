@@ -172,11 +172,13 @@ func allColumnBlock(l TableLayout) int {
 	return block
 }
 
-// writeCSVAll 按存储块边界对齐读取，逐行流式写出整个数据集。
+// writeCSVAll 按存储块边界对齐读取，按行块批量流式写出整个数据集。
 //
-// 逐行推进、列方向按 chunk 列宽（或其整数倍）跳转：每行每块恰好覆盖若干
-// 完整存储块，读取次数与存储块数量同量级，而不是与「列数/页宽」同量级。
-// 单行输出直接写进缓冲 writer，内存占用与列数、行数均无关。
+// 列方向按 chunk 列宽（或其整数倍）跳转，保持与存储块对齐；行方向合并为
+// 行块读取，单次读取的元素总数受 DefaultReadLimit 约束（最多约 64MiB）。
+// 对「行多列少」的数据集（例如切片转置后的虚拟数据集），行块读取把读取
+// 次数从 O(行数×列块数) 降到 O(ceil(行数/行块)×列块数)，避免逐行读取
+// 数百万次导致卡顿；进度仍按行回报，百分比连续推进。
 func writeCSVAll(w *bufio.Writer, l TableLayout, node *hdf5.Node, rd Reader, dt hdf5.DatatypeInfo, report func(CSVProgress)) error {
 	block := allColumnBlock(l)
 	total := l.Rows
@@ -200,19 +202,33 @@ func writeCSVAll(w *bufio.Writer, l TableLayout, node *hdf5.Node, rd Reader, dt 
 		return err
 	}
 
+	// 行块大小：一次读取覆盖的所有列块合计不超过单次读取上限，且不超过
+	// 4096 行；列数为 0 时按 1 处理。宽数据集自然退化为小行块，内存有上界。
+	maxElems := int(hdf5.DefaultReadLimit / 8)
+	cols := max(1, l.Cols)
+	rowBlock := maxElems / cols
+	if rowBlock > 4096 {
+		rowBlock = 4096
+	}
+	if rowBlock < 1 {
+		rowBlock = 1
+	}
+
 	if report != nil {
 		report(CSVProgress{Done: 0, Total: total, Stage: CSVStageRead})
 	}
-	for rs := 0; rs < total; rs++ {
-		if report != nil {
-			report(CSVProgress{Done: rs, Total: total, Stage: CSVStageRead})
-		}
-		if err := writeCSVField(w, strconv.Itoa(rs)); err != nil {
-			return err
-		}
+	type colBlock struct {
+		cc     int
+		values []float64
+	}
+	for rs := 0; rs < total; rs += rowBlock {
+		rc := min(rowBlock, total-rs)
+
+		// 先按列块读取整个行块；每个列块仍与 chunk 列边界对齐。
+		blocks := make([]colBlock, 0, (l.Cols+block-1)/block)
 		for cs := 0; cs < l.Cols; cs += block {
 			cc := min(block, l.Cols-cs)
-			start, count := sliceRequest(l, rs, cs, 1, cc)
+			start, count := sliceRequest(l, rs, cs, rc, cc)
 			slice, err := rd.ReadSlice(node, start, count)
 			if err != nil {
 				return err
@@ -220,24 +236,36 @@ func writeCSVAll(w *bufio.Writer, l TableLayout, node *hdf5.Node, rd Reader, dt 
 			if slice == nil {
 				return fmt.Errorf("读取结果为空")
 			}
-			for j := 0; j < cc; j++ {
-				if err := w.WriteByte(','); err != nil {
-					return err
-				}
-				v := "—"
-				if j < len(slice.Values) {
-					v = formatNumber(dt, slice.Values[j])
-				}
-				if err := writeCSVField(w, v); err != nil {
-					return err
+			blocks = append(blocks, colBlock{cc: cc, values: slice.Values})
+		}
+		// 再按行写出：每行按列块顺序拼接，Values 为行主序 i*cc+j。
+		// 读取阶段已经把本块进度推进到 rs+rc，写阶段从 rs+rc 开始，
+		// 保证 Done 单调不减，不会从 rs+rc 回退到 rs。
+		for i := 0; i < rc; i++ {
+			if report != nil {
+				report(CSVProgress{Done: rs + i + 1, Total: total, Stage: CSVStageWrite})
+			}
+			if err := writeCSVField(w, strconv.Itoa(rs+i)); err != nil {
+				return err
+			}
+			for _, b := range blocks {
+				for j := 0; j < b.cc; j++ {
+					if err := w.WriteByte(','); err != nil {
+						return err
+					}
+					v := "—"
+					idx := i*b.cc + j
+					if idx < len(b.values) {
+						v = formatNumber(dt, b.values[idx])
+					}
+					if err := writeCSVField(w, v); err != nil {
+						return err
+					}
 				}
 			}
-		}
-		if err := w.WriteByte('\n'); err != nil {
-			return err
-		}
-		if report != nil {
-			report(CSVProgress{Done: rs + 1, Total: total, Stage: CSVStageWrite})
+			if err := w.WriteByte('\n'); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

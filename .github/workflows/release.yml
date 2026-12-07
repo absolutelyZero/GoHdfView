@@ -201,22 +201,24 @@ jobs:
         with:
           name: "GoHdfView ${{ github.ref_name }}"
           body: |
-            本次更新（v0.3.0）：
+            本次更新（v0.4.0）：
 
-            - 大批量数据导出重构：按 HDF5 存储块边界对齐读取，37 × 3,057,384 的数据集整集导出从约 33 分钟缩短到约 17 秒（读取次数约 61148 → 1739），内存占用稳定
-            - 表头与数据改为流式写出并加缓冲，不再一次性构造数百万个字符串
-            - 导出按钮就地显示进度：按钮置灰，文字右侧显示进度圈与百分比，长时间读取时保持活动动画，取代原来的独立进度弹窗
-            - 导出失败自动清理临时文件，不会留下不完整的 CSV
-            - 保留 macOS（Intel amd64 / Apple Silicon arm64）与 Windows amd64 构建产物
+            - 新增「虚拟数据集」：在对象树中多选数值数据集，右键创建会话内的逻辑数据集；每个成员可单独设置源切片（每轴 start:count）与转置（仅二维），沿指定轴拼接。表格、图像、元数据与 CSV 导出复用现有视图，按需读取，全程不修改源文件。
+            - 虚拟数据集可同时创建多个，各自独立；虚拟数据集节点右键「关闭虚拟数据集」可单独关闭，不影响其它实例与源数据。
+            - 创建时重名检查覆盖对象树中所有节点（普通数据集、组、虚拟数据集）：重名时实时提示「名称已存在，请另取一个」并禁用创建。
+            - 修复沿列轴拼接时结果值错位（整行显示同一成员值）的问题；修复「行多列少」虚拟数据集导出慢、进度长期显示 0% 的问题（改为行块批量读取、进度单调推进）。
+            - 整理创建对话框排版：成员路径 / 切片 / 转置 / 操作列网格对齐；修复对象树多行选中时名称与维度高亮错行的问题。
+            - 保留 macOS（Intel amd64 / Apple Silicon arm64）与 Windows amd64 构建产物。
 
-            打开 HDF5 文件，浏览对象树、元数据与属性；数据集支持分页表格与灰度图像两种视图。纯 Go 实现，不依赖 HDF5 C 库与 WebView2，单文件 exe / 应用包双击即用；只读，不修改被打开的文件。
+            打开 HDF5 文件，浏览对象树、元数据与属性；数据集支持分页表格与灰度图像两种视图，并可将多个数据集组合为会话内虚拟数据集。纯 Go 实现，不依赖 HDF5 C 库与 WebView2，单文件 exe / 应用包双击即用；只读，不修改被打开的文件。
 
-            What's new in v0.3.0:
+            What's new in v0.4.0:
 
-            - Reworked large-dataset CSV export: reads are aligned to HDF5 storage chunk boundaries. Exporting a 37 x 3,057,384 dataset dropped from ~33 minutes to ~17 seconds (ReadSlice calls ~61,148 -> 1,739) with stable memory usage.
-            - Streaming, buffered header and data writing - no more building millions of strings up front.
-            - In-place progress on the export button: it is disabled while exporting and shows a progress ring plus percentage next to its label, with a live animation during long reads - no separate dialog.
-            - Failed exports clean up their temporary files, leaving no partial CSV behind.
+            - New "Virtual Datasets": select multiple numeric datasets in the object tree and create an in-session logical dataset. Each member can have its own source slice (start:count per axis) and optional transpose (2D only), joined along a chosen axis. Tables, images, metadata and CSV export reuse the existing views and read data on demand - source files are never modified.
+            - Multiple virtual datasets can coexist independently. Right-click a virtual dataset node and choose "Close Virtual Dataset" to remove just that instance without affecting the others or the source data.
+            - Name collision checks now cover every node in the object tree (regular datasets, groups, and virtual datasets): a duplicate name shows "Name already exists, please choose another" in the live preview and disables creation.
+            - Fixed column-axis join returning misaligned values (a whole row showing one member's data), and fixed slow export / progress stuck at 0% for "many rows, few columns" virtual datasets by switching to row-block batch reads with monotonic progress.
+            - Tidied the creation dialog layout into an aligned grid of member path / slice / transpose / actions, and fixed misaligned name/dimension highlighting for multi-selected object-tree rows.
             - macOS (Intel amd64 / Apple Silicon arm64) and Windows amd64 builds continue to be provided.
 
             平台产物（Platform builds，解压后运行 / run after extracting）：

@@ -172,6 +172,14 @@ type App struct {
 
 	// Image 是图像视图的状态。
 	Image ImageState
+
+	// testInfo 允许测试为没有文档句柄的假节点注入 DatasetInfo；生产代码不使用。
+	testInfo map[hdf5.NodeID]*hdf5.DatasetInfo
+
+	// virtual 保存会话内虚拟数据集，键为合成节点的 NodeID。
+	virtual map[hdf5.NodeID]*VirtualDataset
+	// virtualDialog 是当前创建对话框的状态；nil 表示未打开。
+	virtualDialog *VirtualDialogState
 }
 
 // CSVExportProgress 是一次整集导出的可订阅进度快照。
@@ -205,6 +213,7 @@ func (a *App) reset() {
 	a.nodes = make(map[hdf5.NodeID]*hdf5.Node)
 	a.kids = make(map[hdf5.NodeID][]hdf5.NodeID)
 	a.loaded = make(map[hdf5.NodeID]bool)
+	a.virtual = make(map[hdf5.NodeID]*VirtualDataset)
 	a.roots = nil
 	a.Tree = ui.OutlineState[hdf5.NodeID]{}
 	a.TreeRow = -1
@@ -324,6 +333,7 @@ func (a *App) AddRoot(root *hdf5.Node) {
 
 // RemoveRoot 移除某个文件的所有根节点与索引，并把选中转到剩余文件。
 func (a *App) RemoveRoot(file string) {
+	RemoveVirtualDatasetsForFile(a, file)
 	var openIDs []hdf5.NodeID
 	for id := range a.nodes {
 		if id.File != file && a.Tree.Open.Has(id) {
@@ -456,17 +466,45 @@ func (a *App) CanExportCSV(l TableLayout) bool {
 
 // info 返回当前对象的描述。
 func (a *App) info(n *hdf5.Node) (*hdf5.DatasetInfo, error) {
+	if v, ok := a.virtual[n.ID]; ok {
+		return v.Info(n)
+	}
 	if a.meta != nil {
 		return a.meta.Info(n)
 	}
 	if a.multiMeta != nil {
 		return a.multiMeta.Info(n)
 	}
+	if a.testInfo != nil {
+		if info := a.testInfo[n.ID]; info != nil {
+			return info, nil
+		}
+	}
 	return n.Info()
+}
+
+// NodeInfo 返回数据集元数据：虚拟数据集走内存模型，其余走原有来源，
+// 避免对 doc=nil 的合成节点调用可能解引用 doc 的方法而崩溃。
+func (a *App) NodeInfo(n *hdf5.Node) (*hdf5.DatasetInfo, error) {
+	if v := a.virtual[n.ID]; v != nil {
+		return v.Info(n)
+	}
+	return a.info(n)
+}
+
+// NodeAttributes 返回节点属性：虚拟数据集没有属性，返回空列表。
+func (a *App) NodeAttributes(n *hdf5.Node) ([]hdf5.AttributeInfo, error) {
+	if n == nil || n.IsVirtual() {
+		return nil, nil
+	}
+	return n.Attributes()
 }
 
 // reader 返回当前使用的读取来源。
 func (a *App) reader() Reader {
+	if len(a.virtual) > 0 {
+		return newVirtualDispatcher(a)
+	}
 	if a.rd != nil {
 		return a.rd
 	}
@@ -593,6 +631,10 @@ func (a *App) Select(id hdf5.NodeID) {
 	prev := a.Current
 	a.Selected = &n.ID
 	a.Current = n
+	// 程序性选中（如定位或测试）也应反映到多选集合，使高亮生效。
+	virtualSelection.Clear()
+	virtualSelection.Add(n.ID)
+	SyncVirtualSelection()
 	if prev == nil || prev.ID != n.ID {
 		a.resetTable()
 		a.resetImage()

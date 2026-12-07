@@ -11,7 +11,7 @@ const attrValueLimit = 120
 
 // AttributeList 列出对象上的属性（任务 4.4）。
 func AttributeList(c *ui.Context, app *App, n *hdf5.Node) {
-	attrs, err := n.Attributes()
+	attrs, err := app.NodeAttributes(n)
 	if err != nil {
 		app.Err = err
 		section(c, "属性", func() {

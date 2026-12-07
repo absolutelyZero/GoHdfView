@@ -86,6 +86,9 @@ func (n *Node) IsContainer() bool {
 // 测试构造的人造节点没有文档，返回 nil。
 func (n *Node) Document() *Document { return n.doc }
 
+// IsVirtual 报告节点是否为会话内合成节点（无所属文件句柄）。
+func (n *Node) IsVirtual() bool { return n.doc == nil }
+
 // DimensionSummary 返回对象树标签用的维度概要，例如 "[100×50]"。
 // 非数据集、或读取维度失败时返回空字符串。
 //

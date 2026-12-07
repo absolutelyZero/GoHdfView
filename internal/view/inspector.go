@@ -37,9 +37,9 @@ func Inspector(c *ui.Context, app *App) {
 		}
 		ui.Scroll(c).Grow(1).Children(func() {
 			ui.Column(c).Padding(14, 16).Gap(18).Children(func() {
-				overview(c, n)
+				overview(c, app, n)
 				valueRange(c, app, n)
-				inspectorAttrs(c, n)
+				inspectorAttrs(c, app, n)
 				source(c, n)
 			})
 		})
@@ -63,7 +63,7 @@ func kv(c *ui.Context, name, value string) {
 }
 
 // overview 是数据集的概要：类型、维度、元素数、存储与压缩。
-func overview(c *ui.Context, n *hdf5.Node) {
+func overview(c *ui.Context, app *App, n *hdf5.Node) {
 	ui.Column(c).Shrink(0).Gap(8).Children(func() {
 		inspectorTitle(c, "概览")
 		if n.Kind != hdf5.KindDataset {
@@ -71,7 +71,7 @@ func overview(c *ui.Context, n *hdf5.Node) {
 			kv(c, "路径", n.Path)
 			return
 		}
-		info, err := n.Info()
+		info, err := app.NodeInfo(n)
 		if err != nil {
 			ui.Text(c, "读取失败："+err.Error()).FontSize(11.5).TextColor(ColMute)
 			return
@@ -104,11 +104,11 @@ func typeLabel(dt hdf5.DatatypeInfo) string {
 }
 
 // TypeChip 返回标题旁的类型标签：数据集给数据类型，其它给种类。
-func TypeChip(n *hdf5.Node) string {
+func TypeChip(app *App, n *hdf5.Node) string {
 	if n.Kind != hdf5.KindDataset {
 		return n.Kind.String()
 	}
-	info, err := n.Info()
+	info, err := app.NodeInfo(n)
 	if err != nil {
 		return n.Kind.String()
 	}
@@ -258,8 +258,8 @@ func pageHistogram(app *App, n int) (lo, hi float64, bins []float64, ok bool) {
 }
 
 // inspectorAttrs 是检查器里的属性摘要，最多列 8 条。
-func inspectorAttrs(c *ui.Context, n *hdf5.Node) {
-	attrs, err := n.Attributes()
+func inspectorAttrs(c *ui.Context, app *App, n *hdf5.Node) {
+	attrs, err := app.NodeAttributes(n)
 	if err != nil {
 		return
 	}
