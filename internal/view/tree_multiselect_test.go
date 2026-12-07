@@ -6,8 +6,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// TestTreeMultiSelectHighlight 断言 Ctrl 多选后，所有被选行都按设计稿高亮：
-// 类型图标为琥珀色 ColAccent、行底色为 ColSelRow；普通单击仍只留一行。
+// TestTreeMultiSelectHighlight 断言平台多选修饰键（macOS ⌘ / 其他平台 Ctrl）多选后，
+// 所有被选行都按设计稿高亮：类型图标为琥珀色 ColAccent、行底色为 ColSelRow；普通单击仍只留一行。
 func TestTreeMultiSelectHighlight(t *testing.T) {
 	treeFilter, treeApplied = "", ""
 	ClearVirtualSelection()
@@ -31,13 +31,13 @@ func TestTreeMultiSelectHighlight(t *testing.T) {
 		t.Fatalf("Click one: %v", err)
 	}
 	tt.Frame()
-	if err := tt.ClickWith(ui.Ctrl, "two"); err != nil {
-		t.Fatalf("Ctrl-Click two: %v", err)
+	if err := tt.ClickWith(ui.Cmd, "two"); err != nil {
+		t.Fatalf("Cmd/Ctrl-Click two: %v", err)
 	}
 	tt.Frame()
 
 	if got := virtualSelection.Len(); got != 2 {
-		t.Fatalf("Ctrl 多选应有 2 行，实际 %d", got)
+		t.Fatalf("平台多选修饰键应有 2 行，实际 %d", got)
 	}
 	for _, name := range []string{"one", "two"} {
 		r, ok := tt.Find(name)
