@@ -110,8 +110,16 @@ func DataTable(c *ui.Context, app *App) {
 	}
 
 	app.ensureTable(l)
+	// Ctrl/Cmd+F 切换查找面板；自动重复按住时只响应第一次按下。
+	// 打开时置 pendingFocus，由本帧稍后构建的查找输入框消费并聚焦。
+	if c.Shortcut(ui.Cmd, ui.KeyF) && !c.ShortcutRepeated() {
+		app.Search.Open = !app.Search.Open
+		app.Search.pendingFocus = app.Search.Open
+		app.invalidateUI()
+	}
 	ui.Column(c).Fill().Children(func() {
 		tableToolbar(c, app, l)
+		searchPanel(c, app, l)
 		if app.tableErr != nil {
 			readFailure(c, app, app.tableErr)
 		}
@@ -166,12 +174,10 @@ func tableToolbar(c *ui.Context, app *App, l TableLayout) {
 	showLeading := len(l.Leading) > 0
 	showExport := app.CanExportCSV(l)
 	showDetach := app.CanDetachTable()
-	if !showLeading && !showExport && !showDetach {
-		return
-	}
 	bar := ui.Row(c).Shrink(0).AlignItems(ui.Center).Padding(6, 20).Gap(10)
 	bar.Draw(func(p *ui.Painter, r ui.Rect) { Hairline(p, r, ColLineSoft) })
 	bar.Children(func() {
+		searchButton(c, app, l)
 		if showLeading {
 			ui.Text(c, "固定前导维").FontSize(11).TextColor(ColMute).SingleLine()
 			for i := range l.Leading {
@@ -296,13 +302,31 @@ func tableBody(c *ui.Context, app *App, l TableLayout) {
 				TextColor(ColFaint).SingleLine()
 			return
 		}
+		dataRow, dataCol := uint64(rs+row), uint64(cs+col-1)
 		idx := row*cc + (col - 1)
-		if idx < 0 || idx >= len(data.Values) {
-			ui.Text(c, "—").Font(FontMono).FontSize(11.5).TextColor(ColMute).SingleLine()
-			return
+		text := "—"
+		colr := ColMute
+		if idx >= 0 && idx < len(data.Values) {
+			text = formatNumber(dt, data.Values[idx])
+			colr = ColCell
 		}
-		ui.Text(c, formatNumber(dt, data.Values[idx])).Font(FontMono).
-			FontSize(11.5).TextColor(ColCell).SingleLine()
+		e := ui.Text(c, text).Font(FontMono).FontSize(11.5).TextColor(colr).SingleLine()
+		hit := app.Search.Hit != nil && app.Search.Hit.Row == dataRow && app.Search.Hit.Col == dataCol
+		if hit || app.searchCellSelected(dataRow, dataCol) {
+			e.TextColor(ColAccent)
+		}
+		if hit {
+			e.Background(ui.RGBA(224, 166, 74, 0.22)).Padding(0, 2)
+			if app.Search.scrollHit {
+				e.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Inline: ui.ScrollNearest})
+				app.Search.scrollHit = false
+			}
+		}
+		e.OnClick(func() {
+			if app.Search.ScopeSelected {
+				app.ToggleSearchSelection(dataRow, dataCol)
+			}
+		})
 	})
 }
 
@@ -321,8 +345,23 @@ func failedTable(c *ui.Context, app *App, l TableLayout, rs, rc, cs, cc int) {
 				TextColor(ColFaint).SingleLine()
 			return
 		}
-		ui.Text(c, failureCell).Font(FontMono).FontSize(11.5).
-			TextColor(ColMute).SingleLine()
+		dataRow, dataCol := uint64(rs+row), uint64(cs+col-1)
+		e := ui.Text(c, failureCell).Font(FontMono).FontSize(11.5).TextColor(ColMute).SingleLine()
+		if app.Search.Hit != nil && app.Search.Hit.Row == dataRow && app.Search.Hit.Col == dataCol {
+			e.TextColor(ColAccent)
+			e.Background(ui.RGBA(224, 166, 74, 0.22)).Padding(0, 2)
+			if app.Search.scrollHit {
+				e.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Inline: ui.ScrollNearest})
+				app.Search.scrollHit = false
+			}
+		} else if app.searchCellSelected(dataRow, dataCol) {
+			e.TextColor(ColAccent)
+		}
+		e.OnClick(func() {
+			if app.Search.ScopeSelected {
+				app.ToggleSearchSelection(dataRow, dataCol)
+			}
+		})
 	})
 }
 
@@ -357,13 +396,31 @@ func stringsTable(c *ui.Context, app *App, l TableLayout) {
 			return
 		}
 		idx := rs + row
-		if idx < 0 || idx >= len(data.Values) {
-			ui.Text(c, "—").FontSize(11.5).TextColor(ColMute).SingleLine()
-			return
+		text := "—"
+		if idx >= 0 && idx < len(data.Values) {
+			text = data.Values[idx]
 		}
-		full := data.Values[idx]
-		ui.Text(c, truncateCell(full)).FontSize(11.5).TextColor(ColCell).SingleLine().
-			OnClick(func() { app.cellDetail = full })
+		dataRow, dataCol := uint64(idx), uint64(0)
+		e := ui.Text(c, truncateCell(text)).FontSize(11.5).TextColor(ColCell).SingleLine()
+		hit := app.Search.Hit != nil && app.Search.Hit.Row == dataRow && app.Search.Hit.Col == dataCol
+		if hit || app.searchCellSelected(dataRow, dataCol) {
+			e.TextColor(ColAccent)
+		}
+		if hit {
+			e.Background(ui.RGBA(224, 166, 74, 0.22)).Padding(0, 2)
+			if app.Search.scrollHit {
+				e.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Inline: ui.ScrollNearest})
+				app.Search.scrollHit = false
+			}
+		}
+		e.OnClick(func() {
+			if app.Search.ScopeSelected {
+				app.ToggleSearchSelection(dataRow, dataCol)
+			}
+			if text != "—" {
+				app.cellDetail = text
+			}
+		})
 	})
 }
 
@@ -409,13 +466,28 @@ func compoundTable(c *ui.Context, app *App, l TableLayout) {
 			return
 		}
 		idx := rs + row
-		if idx < 0 || idx >= len(data.Rows) {
-			ui.Text(c, "—").FontSize(11.5).TextColor(ColMute).SingleLine()
-			return
+		text := "—"
+		if idx >= 0 && idx < len(data.Rows) {
+			text = formatAny(data.Rows[idx][data.Members[col-1]])
 		}
-		name := data.Members[col-1]
-		ui.Text(c, formatAny(data.Rows[idx][name])).Font(FontMono).
-			FontSize(11.5).TextColor(ColCell).SingleLine()
+		dataRow, dataCol := uint64(idx), uint64(col-1)
+		e := ui.Text(c, text).Font(FontMono).FontSize(11.5).TextColor(ColCell).SingleLine()
+		hit := app.Search.Hit != nil && app.Search.Hit.Row == dataRow && app.Search.Hit.Col == dataCol
+		if hit || app.searchCellSelected(dataRow, dataCol) {
+			e.TextColor(ColAccent)
+		}
+		if hit {
+			e.Background(ui.RGBA(224, 166, 74, 0.22)).Padding(0, 2)
+			if app.Search.scrollHit {
+				e.ScrollIntoView(ui.ScrollIntoViewOptions{Block: ui.ScrollNearest, Inline: ui.ScrollNearest})
+				app.Search.scrollHit = false
+			}
+		}
+		e.OnClick(func() {
+			if app.Search.ScopeSelected {
+				app.ToggleSearchSelection(dataRow, dataCol)
+			}
+		})
 	})
 }
 

@@ -135,6 +135,9 @@ type App struct {
 	Table     TableState
 	TableList ui.ListState
 
+	// Search 是数据集内容查找面板的会话状态。
+	Search SearchState
+
 	// 快速定位的输入状态：秩不超过 quickLocateMax 时逐维写入 locateBoxes，
 	// 否则用 locateText 保存逗号分隔的坐标。
 	locateBoxes [quickLocateMax]string
@@ -224,6 +227,7 @@ func (a *App) reset() {
 	a.Err = nil
 	a.Table = TableState{}
 	a.TableList = ui.ListState{}
+	a.Search = newSearchState()
 	a.locateBoxes = [quickLocateMax]string{}
 	a.locateText = ""
 	a.locateErr = ""

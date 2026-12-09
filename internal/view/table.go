@@ -79,6 +79,13 @@ func (a *App) run(work func()) {
 func (a *App) resetTable() {
 	a.Table = TableState{}
 	a.TableList = ui.ListState{}
+	a.Search.Open = false
+	a.Search.Hit = nil
+	a.Search.HitIndex = 0
+	a.Search.HitTotal = 0
+	a.Search.scrollHit = false
+	a.Search.Feedback = ""
+	a.Search.Selected = nil
 	a.tableKey = tableKey{}
 	a.tableData = nil
 	a.tableErr = nil
